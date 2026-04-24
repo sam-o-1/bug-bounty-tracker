@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Bug Bounty Tracker</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Courier New', monospace; background: #07080f; color: #e0e0e0; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: #0d0f1a; }
+    ::-webkit-scrollbar-thumb { background: #1a1f2e; border-radius: 2px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:.5; } }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes confettiFall {
+      0% { transform: translateY(-10px) rotate(0deg); opacity: 1; }
+      100% { transform: translateY(120px) rotate(720deg); opacity: 0; }
+    }
+    .fade-in { animation: fadeIn .3s ease; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    // ─── DATA ───────────────────────────────────────────────────────────────────
+    const INIT_BUGS = [
+      { id:1, title:"Race condition in payment processor",    repo:"api-server",   severity:"critical", status:"open",        points:420, created:"2d ago" },
+      { id:2, title:"Memory leak in WebSocket handler",       repo:"api-server",   severity:"high",     status:"in-progress", points:210, created:"4d ago" },
+      { id:3, title:"Null pointer on empty cart checkout",    repo:"frontend-app", severity:"medium",   status:"closed",      points:80,  created:"6d ago" },
+      { id:4, title:"Token expiry not handled on mobile",     repo:"mobile-client",severity:"high",     status:"closed",      points:180, created:"1w ago" },
+      { id:5, title:"XSS in user profile bio field",          repo:"frontend-app", severity:"critical", status:"closed",      points:380, created:"2w ago" },
+      { id:6, title:"Typo in 404 page copy",                  repo:"frontend-app", severity:"low",      status:"closed",      points:15,  created:"2w ago" },
+      { id:7, title:"Auth service timeout too short",         repo:"auth-service", severity:"medium",   status:"open",        points:95,  created:"3d ago" },
+      { id:8, title:"SQL injection in search param",          repo:"api-server",   severity:"critical", status:"in-progress", points:490, created:"1d ago" },
+    ];
+
+    const INIT_REWARDS = [
+      { id:1, bugId:5, title:"Shadow Slayer",      flavor:"Vanquished the darkness that threatened the kingdom.",      pts:380, legendary:true  },
+      { id:2, bugId:4, title:"Session Guardian",   flavor:"Protected travelers from token expiry oblivion.",           pts:180, legendary:false },
+      { id:3, bugId:3, title:"Cart Whisperer",     flavor:"Calmed the enraged null pointer with gentle precision.",    pts:80,  legendary:false },
+      { id:4, bugId:6, title:"Copy Editor Supreme",flavor:"Even the mightiest warriors notice misspelled words.",      pts:15,  legendary:false },
+    ];
+
+    const SEV_COLOR  = { low:"#22c55e", medium:"#eab308", high:"#f97316", critical:"#ff4444" };
+    const SEV_BG     = { low:"rgba(34,197,94,.15)", medium:"rgba(234,179,8,.15)", high:"rgba(249,115,22,.15)", critical:"rgba(255,68,68,.15)" };
+    const STAT_COLOR = { open:"#60a5fa", "in-progress":"#a855f7", closed:"#00ff88" };
+    const STAT_BG    = { open:"rgba(96,165,250,.15)", "in-progress":"rgba(168,85,247,.15)", closed:"rgba(0,255,136,.1)" };
+
+    const BOUNTY_POOL = {
+      low:      [{ pts:15,  diff:"TRIVIAL",   msg:"Small win, but every point counts. Onwards, warrior."              },
+                 { pts:25,  diff:"EASY",      msg:"Swift and clean. The realm thanks you."                            }],
+      medium:   [{ pts:80,  diff:"EASY",      msg:"Solid work. Your code is cleaner for it."                          },
+                 { pts:120, diff:"MEDIUM",    msg:"A worthy challenge, handled with grace."                           }],
+      high:     [{ pts:200, diff:"HARD",      msg:"That one fought back. You fought harder."                          },
+                 { pts:275, diff:"HARD",      msg:"Deep in the codebase, you found it. Respect."                      }],
+      critical: [{ pts:380, diff:"LEGENDARY", msg:"The codebase shudders. The bug is gone. You are a legend."        },
+                 { pts:450, diff:"LEGENDARY", msg:"A critical strike! The entire system breathes a sigh of relief."  }],
+    };
+
+    const ACHIEVE_TITLES = {
+      critical: ["PHANTOM DESTROYER","SHADOW EXECUTIONER","CRITICAL MASS ELIMINATOR"],
+      high:     ["DEEP CODE DIVER","STACK TRACE HUNTER","MEMORY MASTER"],
+      medium:   ["LOGIC TAMER","EDGE CASE FINDER","NULL POINTER NEMESIS"],
+      low:      ["TYPO TERMINATOR","COPY CRUSADER","DETAIL DETECTIVE"],
+    };
+    const ACHIEVE_FLAVORS = {
+      critical: ["The darkness that threatened the entire system has been vanquished. The codebase sings your praises.",
+                 "With surgical precision, you dismantled the critical flaw. Your legend grows."],
+      high:     ["Deep in the labyrinth of logic, you found what others could not. The system is stronger.",
+                 "A powerful bug, a worthy opponent. Victory is yours, debugger."],
+      medium:   ["The edge case that haunted the function breathes no more. Well fought.",
+                 "Logic bowed to your superior understanding. Another battle won."],
+      low:      ["Even the smallest imperfections deserve attention. Your thoroughness is unmatched.",
+                 "Perfection is in the details. You see what others overlook."],
+    };
+
+    const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+    // ─── TINY COMPONENTS ────────────────────────────────────────────────────────
+    function Badge({ value }) {
+      const isStatus = ["open","in-progress","closed"].includes(value);
+      const col = isStatus ? STAT_COLOR[value] : SEV_COLOR[value];
+      const bg  = isStatus ? STAT_BG[value]    : SEV_BG[value];
+      return (
+        <span style={{ background:bg, color:col, border:`1px solid ${col}44`,
+          padding:"2px 8px", borderRadius:4, fontSize:10, fontWeight:700, letterSpacing:.5 }}>
+          {value.toUpperCase()}
+        </span>
+      );
+    }
+
+    function NavItem({ icon, label, active, onClick }) {
+      return (
+        <div onClick={onClick} style={{
+          padding:"9px 12px", borderRadius:6, cursor:"pointer", fontSize:12,
+          color: active ? "#00ff88" : "#666",
+          display:"flex", alignItems:"center", gap:8, marginBottom:4,
+          background: active ? "rgba(0,255,136,.12)" : "transparent",
+          border: active ? "1px solid rgba(0,255,136,.2)" : "1px solid transparent",
+          transition:"all .2s"
+        }}>
+          <span>{icon}</span>{label}
+        </div>
+      );
+    }
+
+    function BarChart({ data, color }) {
+      const max = Math.max(...data.map(d => d.value), 1);
+      return (
+        <div>
+          {data.map(d => (
+            <div key={d.label} style={{ display:"flex", alignItems:"center", gap:8, marginBottom:10 }}>
+              <div style={{ fontSize:10, color:"#777", width:90, textAlign:"right" }}>{d.label}</div>
+              <div style={{ flex:1, background:"rgba(255,255,255,.05)", borderRadius:2, height:8 }}>
+                <div style={{ height:"100%", borderRadius:2, background: d.color || color,
+                  width:`${d.value/max*100}%`, transition:"width .8s ease" }} />
+              </div>
+              <div style={{ fontSize:10, color:"#555", width:20 }}>{d.value}</div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    function Confetti() {
+      const colors = ["#00ff88","#a855f7","#f97316","#60a5fa","#eab308","#ff4444"];
+      return (
+        <div style={{ position:"relative", height:80, overflow:"hidden", marginBottom:12 }}>
+          {Array.from({length:24}).map((_,i) => (
+            <div key={i} style={{
+              position:"absolute", width:8, height:8, borderRadius:1,
+              background: pick(colors),
+              left:`${Math.random()*100}%`,
+              animation:`confettiFall ${0.6+Math.random()*0.8}s ${Math.random()*0.5}s linear infinite`,
+              transform:`rotate(${Math.random()*360}deg)`
+            }}/>
+          ))}
+        </div>
+      );
+    }
+
+    // ─── MAIN APP ───────────────────────────────────────────────────────────────
+    function App() {
+      const [page,         setPage]        = useState("dashboard");
+      const [bugs,         setBugs]        = useState(INIT_BUGS);
+      const [rewards,      setRewards]     = useState(INIT_REWARDS);
+      const [filter,       setFilter]      = useState("all");
+      const [showLog,      setShowLog]     = useState(false);
+      const [modalStep,    setModalStep]   = useState("form");
+      const [bountyResult, setBountyResult]= useState(null);
+      const [showCelebrate,setShowCelebrate]=useState(false);
+      const [celebBug,     setCelebBug]    = useState(null);
+      const [achieve,      setAchieve]     = useState(null);
+      const [form,         setForm]        = useState({ title:"", desc:"", repo:"api-server", severity:"high", pr:"" });
+
+      const closed   = bugs.filter(b => b.status === "closed");
+      const totalPts = closed.reduce((a,b) => a + b.points, 0);
+      const level    = Math.floor(totalPts / 500) + 1;
+      const xp       = totalPts % 500;
+
+      function openClose(bug) {
+        setAchieve({
+          title:  pick(ACHIEVE_TITLES[bug.severity]),
+          flavor: pick(ACHIEVE_FLAVORS[bug.severity]),
+          pts:    bug.points,
+        });
+        setCelebBug(bug);
+        setShowCelebrate(true);
+      }
+
+      function confirmClose() {
+        setBugs(prev => prev.map(b => b.id === celebBug.id ? {...b, status:"closed"} : b));
+        setRewards(prev => [...prev, {
+          id: prev.length+1, bugId: celebBug.id,
+          title: achieve.title, flavor: achieve.flavor,
+          pts: celebBug.points, legendary: celebBug.severity === "critical"
+        }]);
+        setShowCelebrate(false);
+        setPage("bugs");
+      }
+
+      function submitBug() {
+        setModalStep("loading");
+        setTimeout(() => {
+          setBountyResult(pick(BOUNTY_POOL[form.severity]));
+          setModalStep("result");
+        }, 2200);
+      }
+
+      function addBug() {
+        setBugs(prev => [{
+          id: prev.length+1, title: form.title || "Untitled Bug",
+          repo: form.repo, severity: form.severity,
+          status:"open", points: bountyResult.pts, created:"just now"
+        }, ...prev]);
+        setShowLog(false);
+        setModalStep("form");
+        setForm({ title:"", desc:"", repo:"api-server", severity:"high", pr:"" });
+        setPage("bugs");
+      }
+
+      const filtered = filter === "all" ? bugs : bugs.filter(b => b.status === filter);
+
+      // ── shared styles ──
+      const card    = { background:"rgba(255,255,255,.04)", border:"1px solid rgba(255,255,255,.08)", borderRadius:8 };
+      const input   = { width:"100%", background:"rgba(255,255,255,.05)", border:"1px solid rgba(255,255,255,.1)",
+                        borderRadius:6, padding:"9px 12px", color:"#ddd", fontFamily:"inherit", fontSize:12, outline:"none" };
+      const btnGreen= { padding:"9px 20px", background:"rgba(0,255,136,.2)", border:"1px solid rgba(0,255,136,.4)",
+                        color:"#00ff88", borderRadius:6, cursor:"pointer", fontFamily:"inherit", fontSize:12, fontWeight:700 };
+      const btnGray = { padding:"9px 18px", background:"transparent", border:"1px solid rgba(255,255,255,.1)",
+                        color:"#666", borderRadius:6, cursor:"pointer", fontFamily:"inherit", fontSize:12 };
+
+      return (
+        <div style={{ display:"flex", height:"100vh", background:"#07080f", fontFamily:"'Courier New',monospace",
+                      color:"#e0e0e0", overflow:"hidden" }}>
+
+          {/* ── SIDEBAR ── */}
+          <div style={{ width:210, background:"rgba(0,0,0,.5)", borderRight:"1px solid rgba(255,255,255,.07)",
+                        display:"flex", flexDirection:"column", padding:"16px 12px", flexShrink:0 }}>
+            <div style={{ fontSize:14, fontWeight:700, letterSpacing:3, color:"#00ff88",
+                          paddingBottom:16, borderBottom:"1px solid rgba(255,255,255,.07)", marginBottom:16 }}>
+              BUG<span style={{color:"#fff"}}>BOUNTY</span>
+            </div>
+            {[["▪","Dashboard","dashboard"],["▲","My Bugs","bugs"],["★","Rewards","rewards"],["◆","Stats","stats"]]
+              .map(([icon,label,id]) => (
+                <NavItem key={id} icon={icon} label={label} active={page===id} onClick={() => setPage(id)} />
+              ))}
+            <div style={{ marginTop:"auto", paddingTop:16, borderTop:"1px solid rgba(255,255,255,.07)" }}>
+              <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:8 }}>
+                <div style={{ width:34, height:34, borderRadius:"50%",
+                              background:"linear-gradient(135deg,#a855f7,#00ff88)",
+                              display:"flex", alignItems:"center", justifyContent:"center",
+                              fontSize:11, fontWeight:700, color:"#000" }}>SK</div>
+                <div>
+                  <div style={{ fontSize:11, color:"#ccc" }}>@saurabh_k</div>
+                  <div style={{ fontSize:10, color:"#00ff88" }}>Bug Slayer Lv.{level}</div>
+                </div>
+              </div>
+              <div style={{ fontSize:10, color:"#333", cursor:"pointer" }}>▼ Logout</div>
+            </div>
+          </div>
+
+          {/* ── MAIN ── */}
+          <div style={{ flex:1, overflowY:"auto", padding:24 }} className="fade-in">
+
+            {/* DASHBOARD */}
+            {page === "dashboard" && (
+              <>
+                <div style={{ fontSize:20, fontWeight:700, color:"#fff", letterSpacing:2, marginBottom:2 }}>DASHBOARD</div>
+                <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:20 }}>WELCOME BACK, BUG SLAYER</div>
+
+                {/* stats */}
+                <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:12, marginBottom:20 }}>
+                  {[
+                    { label:"Bugs Logged",  value:bugs.length,                              accent:"#00ff88" },
+                    { label:"Bugs Closed",  value:closed.length,                            accent:"#a855f7" },
+                    { label:"Total Points", value:totalPts,                                 accent:"#f97316" },
+                    { label:"Open Bugs",    value:bugs.filter(b=>b.status==="open").length, accent:"#ff4444" },
+                  ].map(s => (
+                    <div key={s.label} style={{ ...card, padding:14, borderTop:`2px solid ${s.accent}` }}>
+                      <div style={{ fontSize:24, fontWeight:700, color:"#fff", marginBottom:2 }}>{s.value}</div>
+                      <div style={{ fontSize:10, color:"#555", letterSpacing:1 }}>{s.label}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* XP bar */}
+                <div style={{ ...card, padding:16, marginBottom:20 }}>
+                  <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:10 }}>
+                    <div>
+                      <div style={{ fontSize:11, color:"#555", marginBottom:4 }}>LEVEL PROGRESS</div>
+                      <div style={{ fontSize:11, color:"#f97316" }}>★ 7-day streak active</div>
+                    </div>
+                    <div style={{ background:"rgba(168,85,247,.2)", border:"1px solid rgba(168,85,247,.4)",
+                                  color:"#a855f7", padding:"3px 14px", borderRadius:20, fontSize:11, fontWeight:700 }}>
+                      BUG SLAYER LV.{level}
+                    </div>
+                  </div>
+                  <div style={{ background:"rgba(255,255,255,.06)", borderRadius:4, height:8, overflow:"hidden" }}>
+                    <div style={{ height:"100%", borderRadius:4,
+                                  background:"linear-gradient(90deg,#00ff88,#a855f7)",
+                                  width:`${Math.round(xp/5)}%`, transition:"width .8s" }} />
+                  </div>
+                  <div style={{ fontSize:10, color:"#444", marginTop:6 }}>{xp} / 500 XP to Level {level+1}</div>
+                </div>
+
+                {/* two col */}
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16 }}>
+                  <div>
+                    <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
+                      <div style={{ fontSize:11, color:"#444", letterSpacing:2 }}>RECENT BUGS</div>
+                      <button style={btnGreen} onClick={() => { setShowLog(true); setModalStep("form"); }}>+ LOG BUG</button>
+                    </div>
+                    {bugs.slice(0,4).map(b => (
+                      <div key={b.id} style={{ ...card, padding:"10px 14px", marginBottom:8,
+                                              display:"flex", alignItems:"center", gap:10 }}>
+                        <div style={{ width:8, height:8, borderRadius:"50%", background:SEV_COLOR[b.severity], flexShrink:0 }} />
+                        <div style={{ flex:1 }}>
+                          <div style={{ fontSize:12, color:"#ddd", marginBottom:3 }}>{b.title}</div>
+                          <div style={{ fontSize:10, color:"#555", display:"flex", gap:6 }}>
+                            <span>{b.repo}</span><Badge value={b.status} />
+                          </div>
+                        </div>
+                        <div style={{ fontSize:11, color:"#00ff88", fontWeight:700 }}>
+                          {b.status==="closed"?"+":"~"}{b.points}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div>
+                    <div style={{ fontSize:11, color:"#444", letterSpacing:2, marginBottom:12 }}>ACTIVITY FEED</div>
+                    <div style={{ ...card, padding:16 }}>
+                      {closed.slice(0,5).map(b => (
+                        <div key={b.id} style={{ display:"flex", alignItems:"center", gap:10, padding:"8px 0",
+                                                borderBottom:"1px solid rgba(255,255,255,.04)" }}>
+                          <div style={{ width:6, height:6, borderRadius:"50%", background:"#00ff88", flexShrink:0 }} />
+                          <div style={{ flex:1, fontSize:11, color:"#555" }}>
+                            Closed: {b.title.substring(0,30)}...
+                          </div>
+                          <div style={{ fontSize:11, color:"#00ff88", fontWeight:700 }}>+{b.points}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* BUGS PAGE */}
+            {page === "bugs" && (
+              <>
+                <div style={{ fontSize:20, fontWeight:700, color:"#fff", letterSpacing:2, marginBottom:2 }}>MY BUGS</div>
+                <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:20 }}>TRACK · FIX · EARN</div>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
+                              marginBottom:14, flexWrap:"wrap", gap:10 }}>
+                  <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+                    {["all","open","in-progress","closed"].map(f => {
+                      const cnt = f==="all" ? bugs.length : bugs.filter(b=>b.status===f).length;
+                      return (
+                        <button key={f} onClick={() => setFilter(f)} style={{
+                          padding:"5px 14px", borderRadius:20, fontFamily:"inherit", cursor:"pointer", fontSize:11,
+                          border:`1px solid ${filter===f?"rgba(0,255,136,.4)":"rgba(255,255,255,.08)"}`,
+                          background: filter===f?"rgba(0,255,136,.1)":"transparent",
+                          color: filter===f?"#00ff88":"#555"
+                        }}>
+                          {f==="all"?"All":f.charAt(0).toUpperCase()+f.slice(1)} ({cnt})
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button style={btnGreen} onClick={() => { setShowLog(true); setModalStep("form"); }}>+ LOG BUG</button>
+                </div>
+                {filtered.map(b => (
+                  <div key={b.id} style={{ ...card, padding:"12px 16px", marginBottom:8,
+                                          display:"flex", alignItems:"center", gap:12 }}>
+                    <div style={{ width:10, height:10, borderRadius:"50%",
+                                  background:SEV_COLOR[b.severity], flexShrink:0 }} />
+                    <div style={{ flex:1 }}>
+                      <div style={{ fontSize:13, color:"#ddd", marginBottom:4 }}>{b.title}</div>
+                      <div style={{ fontSize:10, color:"#555", display:"flex", gap:8, flexWrap:"wrap" }}>
+                        <span style={{color:"#666"}}>{b.repo}</span>
+                        <Badge value={b.severity}/><Badge value={b.status}/>
+                        <span>{b.created}</span>
+                      </div>
+                    </div>
+                    <div style={{ fontSize:12, color:"#00ff88", fontWeight:700, minWidth:60, textAlign:"right" }}>
+                      {b.status==="closed"?"+":"~"}{b.points} pts
+                    </div>
+                    {b.status !== "closed" && (
+                      <button onClick={() => openClose(b)} style={{
+                        padding:"5px 12px", borderRadius:4, fontSize:10, cursor:"pointer",
+                        fontFamily:"inherit", background:"rgba(0,255,136,.1)",
+                        color:"#00ff88", border:"1px solid rgba(0,255,136,.3)"
+                      }}>✓ CLOSE</button>
+                    )}
+                  </div>
+                ))}
+              </>
+            )}
+
+            {/* REWARDS PAGE */}
+            {page === "rewards" && (
+              <>
+                <div style={{ fontSize:20, fontWeight:700, color:"#fff", letterSpacing:2, marginBottom:2 }}>REWARDS</div>
+                <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:20 }}>
+                  HALL OF FAME · {rewards.length} ACHIEVEMENTS EARNED
+                </div>
+                <div style={{ display:"grid", gridTemplateColumns:"repeat(3,1fr)", gap:12 }}>
+                  {rewards.map(r => (
+                    <div key={r.id} style={{ ...card, padding:16, textAlign:"center",
+                                            ...(r.legendary ? { border:"1px solid rgba(234,179,8,.4)",
+                                              background:"rgba(234,179,8,.05)" } : {}) }}>
+                      {r.legendary && (
+                        <div style={{ fontSize:9, color:"#eab308", letterSpacing:1, marginBottom:4 }}>
+                          ★ LEGENDARY
+                        </div>
+                      )}
+                      <div style={{ fontSize:32, marginBottom:8 }}>🏆</div>
+                      <div style={{ fontSize:11, color:"#ddd", fontWeight:700, marginBottom:4 }}>{r.title}</div>
+                      <div style={{ fontSize:9, color:"#444", marginBottom:8 }}>
+                        {bugs.find(b => b.id === r.bugId)?.title.substring(0,28)}...
+                      </div>
+                      <div style={{ fontSize:13, color:"#00ff88", fontWeight:700 }}>+{r.pts} pts</div>
+                      <div style={{ fontSize:10, color:"#555", marginTop:6, fontStyle:"italic", lineHeight:1.5 }}>
+                        {r.flavor}
+                      </div>
+                    </div>
+                  ))}
+                  {[1,2].map(i => (
+                    <div key={i} style={{ ...card, padding:16, textAlign:"center", opacity:.3 }}>
+                      <div style={{ fontSize:32, marginBottom:8 }}>?</div>
+                      <div style={{ fontSize:11, color:"#444" }}>LOCKED</div>
+                      <div style={{ fontSize:10, color:"#333", marginTop:4 }}>Close more bugs to unlock</div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {/* STATS PAGE */}
+            {page === "stats" && (() => {
+              const bySev  = ["critical","high","medium","low"].map(s => ({
+                label:s, value: bugs.filter(b=>b.severity===s).length, color: SEV_COLOR[s]
+              }));
+              const byRepo = ["api-server","frontend-app","auth-service","mobile-client","data-pipeline"].map(r => ({
+                label:r, value: bugs.filter(b=>b.repo===r).length
+              }));
+              const weekPts = [40,85,120,65,200,150,95];
+              const maxW    = Math.max(...weekPts);
+              const days    = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+              return (
+                <>
+                  <div style={{ fontSize:20, fontWeight:700, color:"#fff", letterSpacing:2, marginBottom:2 }}>STATS</div>
+                  <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:20 }}>BUG HUNTING ANALYTICS</div>
+                  <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:16, marginBottom:16 }}>
+                    <div style={{ ...card, padding:16 }}>
+                      <div style={{ fontSize:10, color:"#444", letterSpacing:2, marginBottom:14 }}>BUGS BY SEVERITY</div>
+                      <BarChart data={bySev} />
+                    </div>
+                    <div style={{ ...card, padding:16 }}>
+                      <div style={{ fontSize:10, color:"#444", letterSpacing:2, marginBottom:14 }}>POINTS THIS WEEK</div>
+                      <div style={{ display:"flex", alignItems:"flex-end", gap:6, height:90 }}>
+                        {weekPts.map((v,i) => (
+                          <div key={i} style={{ flex:1, display:"flex", flexDirection:"column",
+                                               alignItems:"center", gap:4, height:"100%", justifyContent:"flex-end" }}>
+                            <div style={{ width:"100%", borderRadius:"3px 3px 0 0",
+                                          background:`rgba(0,255,136,${i===4?.6:.2})`,
+                                          height:`${v/maxW*80}px`, transition:"height .8s" }} />
+                            <div style={{ fontSize:9, color:"#444" }}>{days[i]}</div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ ...card, padding:16 }}>
+                    <div style={{ fontSize:10, color:"#444", letterSpacing:2, marginBottom:14 }}>BUGS BY REPOSITORY</div>
+                    <BarChart data={byRepo} color="#a855f7" />
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+
+          {/* ── LOG BUG MODAL ── */}
+          {showLog && (
+            <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.85)",
+                          display:"flex", alignItems:"center", justifyContent:"center", zIndex:100 }}>
+              <div style={{ background:"#0d0f1a", border:"1px solid rgba(0,255,136,.2)",
+                            borderRadius:12, padding:28, width:460, maxWidth:"95vw",
+                            maxHeight:"90vh", overflowY:"auto" }}>
+                {modalStep === "form" && (
+                  <>
+                    <div style={{ fontSize:16, fontWeight:700, color:"#fff", letterSpacing:1, marginBottom:4 }}>LOG NEW BUG</div>
+                    <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:20 }}>AI WILL ASSIGN YOUR BOUNTY POINTS</div>
+
+                    {[["Bug Title","title","text","e.g. Race condition in payment processor"],
+                      ["Description","desc","textarea","Describe what went wrong and the impact..."]].map(([lbl,key,type,ph]) => (
+                      <div key={key} style={{ marginBottom:14 }}>
+                        <label style={{ fontSize:10, color:"#666", letterSpacing:1, textTransform:"uppercase",
+                                        display:"block", marginBottom:6 }}>{lbl}</label>
+                        {type==="textarea"
+                          ? <textarea value={form[key]} onChange={e=>setForm(f=>({...f,[key]:e.target.value}))}
+                              placeholder={ph} style={{ ...input, minHeight:70, resize:"vertical" }} />
+                          : <input value={form[key]} onChange={e=>setForm(f=>({...f,[key]:e.target.value}))}
+                              placeholder={ph} style={input} />
+                        }
+                      </div>
+                    ))}
+
+                    <div style={{ marginBottom:14 }}>
+                      <label style={{ fontSize:10, color:"#666", letterSpacing:1, textTransform:"uppercase",
+                                      display:"block", marginBottom:6 }}>Repository</label>
+                      <select value={form.repo} onChange={e=>setForm(f=>({...f,repo:e.target.value}))}
+                        style={{ ...input, background:"#0d0f1a" }}>
+                        {["api-server","frontend-app","auth-service","mobile-client","data-pipeline"]
+                          .map(r => <option key={r}>{r}</option>)}
+                      </select>
+                    </div>
+
+                    <div style={{ marginBottom:14 }}>
+                      <label style={{ fontSize:10, color:"#666", letterSpacing:1, textTransform:"uppercase",
+                                      display:"block", marginBottom:6 }}>Severity</label>
+                      <div style={{ display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:8 }}>
+                        {["low","medium","high","critical"].map(sev => (
+                          <div key={sev} onClick={() => setForm(f=>({...f,severity:sev}))} style={{
+                            padding:8, borderRadius:6, textAlign:"center", fontSize:10, fontWeight:700,
+                            cursor:"pointer", letterSpacing:.5, transition:"all .2s",
+                            color: SEV_COLOR[sev],
+                            border:`1px solid ${form.severity===sev ? SEV_COLOR[sev] : "rgba(255,255,255,.08)"}`,
+                            background: form.severity===sev ? SEV_BG[sev] : "transparent"
+                          }}>{sev.toUpperCase()}</div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div style={{ display:"flex", gap:10, justifyContent:"flex-end", marginTop:20 }}>
+                      <button style={btnGray} onClick={() => setShowLog(false)}>Cancel</button>
+                      <button style={btnGreen} onClick={submitBug}>▶ ASSIGN BOUNTY</button>
+                    </div>
+                  </>
+                )}
+
+                {modalStep === "loading" && (
+                  <div style={{ textAlign:"center", padding:"30px 0" }}>
+                    <div style={{ width:44, height:44, border:"2px solid rgba(0,255,136,.2)",
+                                  borderTopColor:"#00ff88", borderRadius:"50%",
+                                  animation:"spin 1s linear infinite", margin:"0 auto 16px" }} />
+                    <div style={{ color:"#00ff88", fontSize:12, letterSpacing:2 }}>AI ANALYZING SEVERITY...</div>
+                    <div style={{ fontSize:10, color:"#333", marginTop:8, letterSpacing:1 }}>CALCULATING BOUNTY POINTS</div>
+                  </div>
+                )}
+
+                {modalStep === "result" && bountyResult && (
+                  <div style={{ textAlign:"center" }}>
+                    <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:8 }}>BOUNTY ASSIGNED FOR</div>
+                    <div style={{ fontSize:13, color:"#999", marginBottom:20 }}>"{form.title || "Your Bug"}"</div>
+                    <div style={{ fontSize:60, fontWeight:700, color:"#00ff88", lineHeight:1, marginBottom:4 }}>
+                      {bountyResult.pts}
+                    </div>
+                    <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:16 }}>BOUNTY POINTS</div>
+                    <div style={{ display:"inline-block", padding:"4px 16px", borderRadius:20, marginBottom:16,
+                                  background: SEV_BG[form.severity],
+                                  border:`1px solid ${SEV_COLOR[form.severity]}44`,
+                                  color: SEV_COLOR[form.severity], fontSize:11, fontWeight:700 }}>
+                      {bountyResult.diff}
+                    </div>
+                    <div style={{ fontSize:12, color:"#777", fontStyle:"italic", lineHeight:1.6,
+                                  background:"rgba(0,255,136,.05)", border:"1px solid rgba(0,255,136,.1)",
+                                  borderRadius:6, padding:"12px 16px" }}>
+                      "{bountyResult.msg}"
+                    </div>
+                    <div style={{ display:"flex", gap:10, justifyContent:"center", marginTop:24 }}>
+                      <button style={btnGray} onClick={() => setShowLog(false)}>Dismiss</button>
+                      <button style={btnGreen} onClick={addBug}>+ ADD TO TRACKER</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ── CELEBRATE MODAL ── */}
+          {showCelebrate && achieve && (
+            <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.88)",
+                          display:"flex", alignItems:"center", justifyContent:"center", zIndex:100 }}>
+              <div style={{ background:"#0d0f1a", border:"1px solid rgba(0,255,136,.25)",
+                            borderRadius:12, padding:32, width:420, maxWidth:"95vw", textAlign:"center" }}>
+                <Confetti />
+                <div style={{ fontSize:52, marginBottom:8 }}>🏆</div>
+                <div style={{ fontSize:10, color:"#00ff88", letterSpacing:3, marginBottom:8 }}>ACHIEVEMENT UNLOCKED</div>
+                <div style={{ fontSize:18, fontWeight:700, color:"#fff", letterSpacing:1, marginBottom:10 }}>
+                  {achieve.title}
+                </div>
+                <div style={{ fontSize:12, color:"#666", lineHeight:1.7, fontStyle:"italic",
+                              marginBottom:16, padding:"0 8px" }}>
+                  {achieve.flavor}
+                </div>
+                <div style={{ fontSize:30, fontWeight:700, color:"#00ff88" }}>+{achieve.pts} pts</div>
+                <div style={{ fontSize:10, color:"#333", letterSpacing:2, marginBottom:24 }}>BOUNTY CLAIMED</div>
+                <div style={{ display:"flex", gap:10, justifyContent:"center" }}>
+                  <button style={btnGray} onClick={() => setShowCelebrate(false)}>Dismiss</button>
+                  <button style={{ ...btnGreen, padding:"10px 28px" }} onClick={confirmClose}>★ CLAIM REWARD</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
